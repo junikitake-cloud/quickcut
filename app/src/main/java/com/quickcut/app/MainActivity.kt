@@ -1,18 +1,29 @@
 package com.quickcut.app
 
+import android.app.AlertDialog
 import android.content.ContentValues
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.AbsoluteSizeSpan
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
-import android.widget.EditText
-import android.provider.MediaStore
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -20,49 +31,60 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.widget.doAfterTextChanged
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.effect.Brightness
-import androidx.media3.effect.Contrast
-import androidx.media3.effect.HslAdjustment
 import androidx.media3.effect.OverlayEffect
-import androidx.media3.effect.RgbAdjustment
-import androidx.media3.effect.RgbFilter
+import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.TextOverlay
 import androidx.media3.effect.TextureOverlay
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
-import com.google.common.collect.ImmutableList
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.transformer.Composition
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import androidx.media3.ui.PlayerView
+import com.google.common.collect.ImmutableList
 import java.io.File
 import kotlin.concurrent.thread
 
+private const val ACCENT = 0xFFFFB300.toInt()
+private const val PANEL = 0xFF1E1E22.toInt()
+
 class MainActivity : ComponentActivity() {
     private lateinit var player: ExoPlayer
+    private lateinit var playerView: PlayerView
     private lateinit var startBar: SeekBar
     private lateinit var endBar: SeekBar
     private lateinit var info: TextView
+    private lateinit var saveButton: Button
+    private lateinit var textPreview: TextView
+    private lateinit var captionPreview: TextView
+    private lateinit var audioPanel: LinearLayout
+    private lateinit var textPanel: LinearLayout
+    private lateinit var filterPanel: HorizontalScrollView
+    private lateinit var captionPanel: LinearLayout
+    private lateinit var filterRow: LinearLayout
     private lateinit var textInput: EditText
     private lateinit var muteBox: CheckBox
     private lateinit var musicButton: Button
+
+    private var videoUri: Uri? = null
     private var musicUri: Uri? = null
     private var filter = 0
-    private val filterNames = listOf("None", "Black & White", "Vivid", "Warm", "Cool", "Bright")
-    private lateinit var saveButton: Button
-    private var videoUri: Uri? = null
+    private var captions = listOf<Caption>()
+    private var captionStart = 0L
+    private var busy = false
+    private var ready = false
     private var transformer: Transformer? = null
 
     private val picker = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) load(uri)
     }
-
     private val musicPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             musicUri = uri
@@ -70,76 +92,124 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // प्रीव्यू पर कैप्शन वीडियो के साथ-साथ दिखाएँ
+    private val ticker = object : Runnable {
+        override fun run() {
+            val time = player.currentPosition - captionStart
+            val line = captions.firstOrNull { time >= it.startMs && time <= it.endMs }?.text.orEmpty()
+            captionPreview.text = line
+            captionPreview.visibility = if (line.isEmpty()) View.GONE else View.VISIBLE
+            captionPreview.postDelayed(this, 100)
+        }
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    private fun button(label: String, color: Int = 0xFF33333A.toInt(), action: () -> Unit) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        setTextColor(if (color == ACCENT) Color.BLACK else Color.WHITE)
+        background.setTint(color)
+        setOnClickListener { action() }
+    }
+
+    private fun overlayText() = TextView(this).apply {
+        setTextColor(Color.WHITE)
+        setBackgroundColor(Color.argb(160, 0, 0, 0))
+        textSize = 16f
+        gravity = Gravity.CENTER
+        setPadding(dp(8), dp(4), dp(8), dp(4))
+        visibility = View.GONE
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         player = ExoPlayer.Builder(this).build()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
+            setBackgroundColor(0xFF121214.toInt())
             fitsSystemWindows = true
         }
-        val pickButton = Button(this).apply {
-            text = "Select Video"
-            setOnClickListener {
-                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-            }
+
+        // ऊपर की पट्टी
+        val top = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(4))
         }
-        val view = PlayerView(this)
-        view.player = player
-        info = TextView(this).apply { text = "Select a video first"; textSize = 16f }
+        top.addView(TextView(this).apply {
+            text = "QuickCut"
+            textSize = 20f
+            setTextColor(Color.WHITE)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        saveButton = button("Export", ACCENT) { export() }.apply { isEnabled = false }
+        top.addView(saveButton)
+        root.addView(top)
+
+        // प्रीव्यू
+        val stage = FrameLayout(this)
+        playerView = layoutInflater.inflate(R.layout.player, stage, false) as PlayerView
+        playerView.player = player
+        stage.addView(playerView)
+        textPreview = overlayText()
+        stage.addView(textPreview, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        captionPreview = overlayText()
+        stage.addView(captionPreview, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM).apply {
+            bottomMargin = dp(56)
+        })
+        root.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        // ट्रिम
+        info = TextView(this).apply {
+            text = "Tap + Video to start"
+            setTextColor(Color.LTGRAY)
+            gravity = Gravity.CENTER
+        }
+        root.addView(info)
         startBar = SeekBar(this)
         endBar = SeekBar(this)
-        textInput = EditText(this).apply {
-            hint = "Text on video (optional)"
-            maxLines = 2
-        }
-        val filterButton = Button(this).apply {
-            text = "Filter: ${filterNames[filter]}"
-            setOnClickListener {
-                filter = (filter + 1) % filterNames.size
-                text = "Filter: ${filterNames[filter]}"
-            }
-        }
-        musicButton = Button(this).apply {
-            text = "Add Music"
-            setOnClickListener { musicPicker.launch("audio/*") }
-            // देर तक दबाने से म्यूज़िक हट जाएगा
-            setOnLongClickListener {
-                musicUri = null
-                text = "Add Music"
-                true
-            }
-        }
-        muteBox = CheckBox(this).apply { text = "Mute original sound" }
-        saveButton = Button(this).apply {
-            text = "Trim & Save"
-            isEnabled = false
-            setOnClickListener { export() }
+        for ((label, bar) in listOf("Start" to startBar, "End" to endBar)) {
+            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            row.addView(TextView(this).apply {
+                text = label
+                setTextColor(Color.LTGRAY)
+                setPadding(dp(12), 0, 0, 0)
+            }, LinearLayout.LayoutParams(dp(52), -2))
+            row.addView(bar, LinearLayout.LayoutParams(0, dp(36), 1f))
+            root.addView(row)
         }
 
-        root.addView(pickButton)
-        root.addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        root.addView(info)
-        root.addView(TextView(this).apply { text = "Start" })
-        root.addView(startBar)
-        root.addView(TextView(this).apply { text = "End" })
-        root.addView(endBar)
-        root.addView(textInput)
-        val row = LinearLayout(this)
-        val half = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        row.addView(filterButton, half)
-        row.addView(musicButton, LinearLayout.LayoutParams(half))
-        root.addView(row)
-        root.addView(muteBox)
-        root.addView(saveButton)
+        buildPanels()
+        for (panel in listOf(audioPanel, textPanel, filterPanel, captionPanel)) {
+            panel.visibility = View.GONE
+            panel.setBackgroundColor(PANEL)
+            root.addView(panel, LinearLayout.LayoutParams(-1, -2))
+        }
+
+        // नीचे के टूल
+        val tools = LinearLayout(this)
+        val items = listOf<Pair<String, () -> Unit>>(
+            "➕\nVideo" to { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+            "🎵\nAudio" to { show(audioPanel) },
+            "🔤\nText" to { show(textPanel) },
+            "🎨\nFilter" to { show(filterPanel) },
+            "💬\nCaption" to { show(captionPanel) }
+        )
+        for ((label, action) in items) {
+            tools.addView(button(label, PANEL, action), LinearLayout.LayoutParams(0, dp(64), 1f))
+        }
+        root.addView(tools)
         setContentView(root)
 
         val listener = object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    player.seekTo(value.toLong())
-                    showRange()
+                if (!fromUser) return
+                player.seekTo(value.toLong())
+                showRange()
+                if (captions.isNotEmpty()) {
+                    captions = emptyList()
+                    toast("Trim changed. Please create captions again.")
                 }
             }
             override fun onStartTrackingTouch(bar: SeekBar) {}
@@ -150,28 +220,192 @@ class MainActivity : ComponentActivity() {
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY && !saveButton.isEnabled && transformer == null) {
+                if (state == Player.STATE_READY && !ready) {
+                    ready = true
                     val length = player.duration.toInt()
                     startBar.max = length
                     endBar.max = length
                     startBar.progress = 0
                     endBar.progress = length
-                    saveButton.isEnabled = true
+                    saveButton.isEnabled = !busy
                     showRange()
                 }
             }
         })
+        captionPreview.post(ticker)
+    }
+
+    private fun buildPanels() {
+        audioPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        musicButton = button("Add Music") { musicPicker.launch("audio/*") }
+        audioPanel.addView(musicButton)
+        audioPanel.addView(button("Remove Music") {
+            musicUri = null
+            musicButton.text = "Add Music"
+        })
+        muteBox = CheckBox(this).apply {
+            text = "Mute original sound"
+            setTextColor(Color.WHITE)
+            setOnCheckedChangeListener { _, checked -> player.volume = if (checked) 0f else 1f }
+        }
+        audioPanel.addView(muteBox)
+
+        textPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        textInput = EditText(this).apply {
+            hint = "Text on video"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            maxLines = 2
+            doAfterTextChanged {
+                textPreview.text = it.toString()
+                textPreview.visibility = if (it.isNullOrBlank()) View.GONE else View.VISIBLE
+            }
+        }
+        textPanel.addView(textInput)
+
+        filterPanel = HorizontalScrollView(this)
+        filterRow = LinearLayout(this)
+        filterPanel.addView(filterRow)
+        showThumbnails(null)
+
+        captionPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        captionPanel.addView(button("Auto Caption: English speech") { makeCaptions(false) })
+        captionPanel.addView(button("Auto Caption: Hindi speech → Hinglish") { makeCaptions(true) })
+        val row = LinearLayout(this)
+        row.addView(button("Edit") { editCaptions() }, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(button("Remove") { captions = emptyList() }, LinearLayout.LayoutParams(0, -2, 1f))
+        captionPanel.addView(row)
+    }
+
+    private fun show(panel: View) {
+        val open = panel.visibility != View.VISIBLE
+        listOf(audioPanel, textPanel, filterPanel, captionPanel).forEach { it.visibility = View.GONE }
+        if (open) panel.visibility = View.VISIBLE
+    }
+
+    // हर फ़िल्टर का छोटा नमूना, चुने हुए वीडियो की तस्वीर पर
+    private fun showThumbnails(frame: Bitmap?) {
+        filterRow.removeAllViews()
+        FILTERS.forEachIndexed { index, f ->
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+            }
+            val image = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                if (frame != null) setImageBitmap(frame) else setImageDrawable(
+                    android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                        intArrayOf(0xFFE57373.toInt(), 0xFF81C784.toInt(), 0xFF64B5F6.toInt())
+                    )
+                )
+                colorFilter = ColorMatrixColorFilter(f.matrix)
+            }
+            box.addView(image, LinearLayout.LayoutParams(dp(60), dp(60)))
+            box.addView(TextView(this).apply {
+                text = f.name
+                textSize = 12f
+                setTextColor(if (index == filter) ACCENT else Color.WHITE)
+            })
+            box.setOnClickListener {
+                filter = index
+                applyPreviewFilter()
+                showThumbnails(frame)
+            }
+            filterRow.addView(box)
+        }
+    }
+
+    private fun applyPreviewFilter() {
+        val paint = Paint().apply { colorFilter = ColorMatrixColorFilter(FILTERS[filter].matrix) }
+        playerView.videoSurfaceView?.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
     }
 
     private fun load(uri: Uri) {
         videoUri = uri
+        captions = emptyList()
+        ready = false
         saveButton.isEnabled = false
         player.setMediaItem(MediaItem.fromUri(uri))
         player.prepare()
+        thread {
+            val frame = try {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(this, uri)
+                    retriever.getScaledFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 200, 200)
+                } finally {
+                    retriever.release()
+                }
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread { if (videoUri == uri) showThumbnails(frame) }
+        }
     }
 
     private fun showRange() {
         info.text = "%.1f to %.1f sec".format(startBar.progress / 1000f, endBar.progress / 1000f)
+    }
+
+    private fun setBusy(value: Boolean, message: String) {
+        busy = value
+        saveButton.isEnabled = !value && ready
+        info.text = message
+    }
+
+    private fun makeCaptions(hindi: Boolean) {
+        val uri = videoUri
+        if (uri == null || !ready || busy) {
+            toast("Select a video first, or wait")
+            return
+        }
+        val start = startBar.progress.toLong()
+        val end = endBar.progress.toLong()
+        player.pause()
+        setBusy(true, "Listening... please keep the app open")
+        thread {
+            var error: String? = null
+            val result = try {
+                Captions.generate(this, uri, start, end, hindi)
+            } catch (e: Throwable) {
+                error = e.message
+                emptyList()
+            }
+            runOnUiThread {
+                if (videoUri != uri || startBar.progress.toLong() != start || endBar.progress.toLong() != end) {
+                    setBusy(false, "Video or trim changed. Create captions again.")
+                } else {
+                    captions = result
+                    captionStart = start
+                    val message = when {
+                        error != null -> "Caption failed: $error"
+                        result.isEmpty() -> "No speech found"
+                        else -> "${result.size} captions ready. Tap Edit to fix mistakes."
+                    }
+                    setBusy(false, message)
+                    player.seekTo(start)
+                }
+            }
+        }
+    }
+
+    private fun editCaptions() {
+        if (captions.isEmpty()) {
+            toast("Create captions first")
+            return
+        }
+        val box = EditText(this).apply { setText(captions.joinToString("\n") { it.text }) }
+        AlertDialog.Builder(this)
+            .setTitle("Edit captions (one per line)")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val lines = box.text.toString().split("\n")
+                captions.forEachIndexed { i, c -> c.text = lines.getOrElse(i) { "" }.trim() }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun export() {
@@ -183,15 +417,32 @@ class MainActivity : ComponentActivity() {
             return
         }
         player.pause()
-        saveButton.isEnabled = false
+        setBusy(true, "Saving...")
 
         val clip = MediaItem.ClippingConfiguration.Builder()
             .setStartPositionMs(start)
             .setEndPositionMs(end)
             .build()
         val item = MediaItem.Builder().setUri(uri).setClippingConfiguration(clip).build()
-        val temp = File(cacheDir, "trim.mp4")
+        val temp = File(cacheDir, "export.mp4")
         temp.delete()
+
+        val effects = FILTERS[filter].effects.toMutableList<Effect>()
+        val overlays = mutableListOf<TextureOverlay>()
+        val text = textInput.text.toString().trim()
+        val size = player.videoSize
+        val textSize = (minOf(size.width, size.height) / 18).coerceAtLeast(24)
+        if (text.isNotEmpty()) {
+            val title = styled(wrap(text), textSize)
+            overlays.add(TextOverlay.createStaticTextOverlay(title))
+        }
+        if (captions.isNotEmpty()) overlays.add(captionOverlay(captions.map { it.copy() }, textSize))
+        if (overlays.isNotEmpty()) effects.add(OverlayEffect(ImmutableList.copyOf(overlays)))
+
+        val edited = EditedMediaItem.Builder(item)
+            .setRemoveAudio(muteBox.isChecked)
+            .setEffects(Effects(emptyList(), effects))
+            .build()
 
         transformer = Transformer.Builder(this)
             .addListener(object : Transformer.Listener {
@@ -202,14 +453,6 @@ class MainActivity : ComponentActivity() {
                     finishExport("Error: ${e.errorCodeName}")
                 }
             })
-            .build()
-        info.text = "Saving..."
-        val effects = filterEffects().toMutableList()
-        val text = textInput.text.toString().trim()
-        if (text.isNotEmpty()) effects.add(textEffect(text))
-        val edited = EditedMediaItem.Builder(item)
-            .setRemoveAudio(muteBox.isChecked)
-            .setEffects(Effects(emptyList(), effects))
             .build()
 
         val music = musicUri
@@ -228,27 +471,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun filterEffects(): List<Effect> = when (filter) {
-        1 -> listOf(RgbFilter.createGrayscaleFilter())
-        2 -> listOf(HslAdjustment.Builder().adjustSaturation(35f).build())
-        3 -> listOf(RgbAdjustment.Builder().setRedScale(1.15f).setBlueScale(0.85f).build())
-        4 -> listOf(RgbAdjustment.Builder().setRedScale(0.85f).setBlueScale(1.15f).build())
-        5 -> listOf(Brightness(0.08f), Contrast(0.1f))
-        else -> emptyList()
-    }
-
-    private fun textEffect(text: String): OverlayEffect {
-        val wrapped = wrap(text)
-        val size = player.videoSize
-        val textSize = (minOf(size.width, size.height) / 16).coerceAtLeast(24)
-        val styled = SpannableString(wrapped)
+    private fun styled(text: String, size: Int): SpannableString {
+        val result = SpannableString(text)
         listOf(
-            AbsoluteSizeSpan(textSize),
+            AbsoluteSizeSpan(size),
             ForegroundColorSpan(Color.WHITE),
             BackgroundColorSpan(Color.argb(160, 0, 0, 0))
-        ).forEach { styled.setSpan(it, 0, styled.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
-        val overlay: TextureOverlay = TextOverlay.createStaticTextOverlay(styled)
-        return OverlayEffect(ImmutableList.of(overlay))
+        ).forEach { result.setSpan(it, 0, result.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+        return result
+    }
+
+    private fun captionOverlay(list: List<Caption>, size: Int): TextureOverlay {
+        val texts = list.map { if (it.text.isBlank()) null else styled(wrap(it.text), size) }
+        val empty = SpannableString(" ")
+        val settings = OverlaySettings.Builder().setBackgroundFrameAnchor(0f, -0.65f).build()
+        return object : TextOverlay() {
+            private var first = -1L
+            override fun getText(presentationTimeUs: Long): SpannableString {
+                if (first < 0) first = presentationTimeUs
+                val time = (presentationTimeUs - first) / 1000
+                val index = list.indexOfFirst { time >= it.startMs && time <= it.endMs }
+                return texts.getOrNull(index) ?: empty
+            }
+            override fun getOverlaySettings(presentationTimeUs: Long) = settings
+        }
     }
 
     // लंबा टेक्स्ट स्क्रीन से बाहर न जाए, इसलिए लाइनें तोड़ें
@@ -289,8 +535,7 @@ class MainActivity : ComponentActivity() {
 
     private fun finishExport(message: String) {
         transformer = null
-        saveButton.isEnabled = true
-        info.text = message
+        setBusy(false, message)
         toast(message)
     }
 
@@ -302,6 +547,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        captionPreview.removeCallbacks(ticker)
         transformer?.cancel()
         player.release()
         super.onDestroy()

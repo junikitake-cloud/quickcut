@@ -17,6 +17,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+      # ऑटो कैप्शन के लिए आवाज़ पहचानने वाले मॉडल (Vosk, Apache 2.0)
+      - name: Download speech models
+        run: |
+          mkdir -p app/src/main/assets
+          for pair in en-in-0.4:model-en hi-0.22:model-hi; do
+            name=vosk-model-small-${pair%:*}
+            curl -fsSL --retry 3 -o m.zip https://alphacephei.com/vosk/models/$name.zip
+            unzip -q m.zip
+            mv $name app/src/main/assets/${pair#*:}
+          done
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
