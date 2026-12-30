@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var musicButton: Button
     private var musicUri: Uri? = null
     private var filter = 0
-    private val filterNames = listOf("कोई नहीं", "ब्लैक एंड व्हाइट", "चटक रंग", "गर्म", "ठंडा", "उजला")
+    private val filterNames = listOf("None", "Black & White", "Vivid", "Warm", "Cool", "Bright")
     private lateinit var saveButton: Button
     private var videoUri: Uri? = null
     private var transformer: Transformer? = null
@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity() {
     private val musicPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             musicUri = uri
-            musicButton.text = "म्यूज़िक: चुना गया ✓"
+            musicButton.text = "Music: Selected ✓"
         }
     }
 
@@ -80,40 +80,40 @@ class MainActivity : ComponentActivity() {
             fitsSystemWindows = true
         }
         val pickButton = Button(this).apply {
-            text = "वीडियो चुनें"
+            text = "Select Video"
             setOnClickListener {
                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
             }
         }
         val view = PlayerView(this)
         view.player = player
-        info = TextView(this).apply { text = "पहले वीडियो चुनें"; textSize = 16f }
+        info = TextView(this).apply { text = "Select a video first"; textSize = 16f }
         startBar = SeekBar(this)
         endBar = SeekBar(this)
         textInput = EditText(this).apply {
-            hint = "वीडियो पर लिखने के लिए टेक्स्ट (ज़रूरी नहीं)"
+            hint = "Text on video (optional)"
             maxLines = 2
         }
         val filterButton = Button(this).apply {
-            text = "फ़िल्टर: ${filterNames[filter]}"
+            text = "Filter: ${filterNames[filter]}"
             setOnClickListener {
                 filter = (filter + 1) % filterNames.size
-                text = "फ़िल्टर: ${filterNames[filter]}"
+                text = "Filter: ${filterNames[filter]}"
             }
         }
         musicButton = Button(this).apply {
-            text = "म्यूज़िक चुनें"
+            text = "Add Music"
             setOnClickListener { musicPicker.launch("audio/*") }
             // देर तक दबाने से म्यूज़िक हट जाएगा
             setOnLongClickListener {
                 musicUri = null
-                text = "म्यूज़िक चुनें"
+                text = "Add Music"
                 true
             }
         }
-        muteBox = CheckBox(this).apply { text = "वीडियो की असली आवाज़ बंद करें" }
+        muteBox = CheckBox(this).apply { text = "Mute original sound" }
         saveButton = Button(this).apply {
-            text = "ट्रिम करके सेव करें"
+            text = "Trim & Save"
             isEnabled = false
             setOnClickListener { export() }
         }
@@ -121,9 +121,9 @@ class MainActivity : ComponentActivity() {
         root.addView(pickButton)
         root.addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(info)
-        root.addView(TextView(this).apply { text = "शुरू" })
+        root.addView(TextView(this).apply { text = "Start" })
         root.addView(startBar)
-        root.addView(TextView(this).apply { text = "अंत" })
+        root.addView(TextView(this).apply { text = "End" })
         root.addView(endBar)
         root.addView(textInput)
         val row = LinearLayout(this)
@@ -171,7 +171,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showRange() {
-        info.text = "%.1f से %.1f सेकंड".format(startBar.progress / 1000f, endBar.progress / 1000f)
+        info.text = "%.1f to %.1f sec".format(startBar.progress / 1000f, endBar.progress / 1000f)
     }
 
     private fun export() {
@@ -179,7 +179,7 @@ class MainActivity : ComponentActivity() {
         val start = startBar.progress.toLong()
         val end = endBar.progress.toLong()
         if (end - start < 500) {
-            toast("अंत, शुरू से बाद में रखें")
+            toast("End must be after Start")
             return
         }
         player.pause()
@@ -199,11 +199,11 @@ class MainActivity : ComponentActivity() {
                     saveToGallery(temp)
                 }
                 override fun onError(composition: Composition, result: ExportResult, e: ExportException) {
-                    finishExport("एरर: ${e.errorCodeName}")
+                    finishExport("Error: ${e.errorCodeName}")
                 }
             })
             .build()
-        info.text = "सेव हो रहा है..."
+        info.text = "Saving..."
         val effects = filterEffects().toMutableList()
         val text = textInput.text.toString().trim()
         if (text.isNotEmpty()) effects.add(textEffect(text))
@@ -279,9 +279,9 @@ class MainActivity : ComponentActivity() {
                 contentResolver.openOutputStream(target)!!.use { out ->
                     temp.inputStream().use { it.copyTo(out) }
                 }
-                "गैलरी में सेव हो गया"
+                "Saved to Gallery"
             } catch (e: Exception) {
-                "सेव नहीं हुआ: ${e.message}"
+                "Save failed: ${e.message}"
             }
             runOnUiThread { finishExport(message) }
         }
