@@ -52,8 +52,8 @@ import com.google.common.collect.ImmutableList
 import java.io.File
 import kotlin.concurrent.thread
 
-private const val ACCENT = 0xFFFFB300.toInt()
-private const val PANEL = 0xFF1E1E22.toInt()
+private const val ACCENT = 0xFF2EE6A8.toInt()
+private const val PANEL = 0xFF201C3D.toInt()
 
 class MainActivity : ComponentActivity() {
     private lateinit var player: ExoPlayer
@@ -105,7 +105,7 @@ class MainActivity : ComponentActivity() {
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
-    private fun button(label: String, color: Int = 0xFF33333A.toInt(), action: () -> Unit) = Button(this).apply {
+    private fun button(label: String, color: Int = 0xFF2F2A55.toInt(), action: () -> Unit) = Button(this).apply {
         text = label
         isAllCaps = false
         setTextColor(if (color == ACCENT) Color.BLACK else Color.WHITE)
@@ -129,7 +129,9 @@ class MainActivity : ComponentActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF121214.toInt())
+            setBackgroundColor(0xFF15122B.toInt())
+            window.statusBarColor = 0xFF15122B.toInt()
+            window.navigationBarColor = 0xFF15122B.toInt()
             fitsSystemWindows = true
         }
 
@@ -139,7 +141,7 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(12), dp(4), dp(12), dp(4))
         }
         top.addView(TextView(this).apply {
-            text = "QuickCut"
+            text = "ReelKaari"
             textSize = 20f
             setTextColor(Color.WHITE)
         }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -169,6 +171,10 @@ class MainActivity : ComponentActivity() {
         root.addView(info)
         startBar = SeekBar(this)
         endBar = SeekBar(this)
+        for (bar in listOf(startBar, endBar)) {
+            bar.thumbTintList = android.content.res.ColorStateList.valueOf(0xFFFF5C6C.toInt())
+            bar.progressTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+        }
         for ((label, bar) in listOf("Start" to startBar, "End" to endBar)) {
             val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
             row.addView(TextView(this).apply {
@@ -517,9 +523,9 @@ class MainActivity : ComponentActivity() {
         thread {
             val message = try {
                 val values = ContentValues().apply {
-                    put(MediaStore.Video.Media.DISPLAY_NAME, "QuickCut_${System.currentTimeMillis()}.mp4")
+                    put(MediaStore.Video.Media.DISPLAY_NAME, "ReelKaari_${System.currentTimeMillis()}.mp4")
                     put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/QuickCut")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/ReelKaari")
                 }
                 val target = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!
                 contentResolver.openOutputStream(target)!!.use { out ->
