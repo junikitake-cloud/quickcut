@@ -9,6 +9,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      # हर बिल्ड में एक ही टेस्ट key रहे, ताकि अपडेट बिना uninstall के लगे
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
