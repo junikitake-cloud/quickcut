@@ -28,6 +28,12 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import android.content.ContentUris
+import android.content.Intent
+import android.graphics.drawable.GradientDrawable
+import android.util.Size
+import android.widget.ScrollView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.ComponentActivity
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -74,6 +80,12 @@ class MainActivity : ComponentActivity() {
     private lateinit var musicButton: Button
 
     private var videoUri: Uri? = null
+    private lateinit var editor: LinearLayout
+    private lateinit var home: ScrollView
+    private lateinit var recentRow: LinearLayout
+    private val backToHome = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = showHome()
+    }
     private var musicUri: Uri? = null
     private var filter = 0
     private var captions = listOf<Caption>()
@@ -83,7 +95,10 @@ class MainActivity : ComponentActivity() {
     private var transformer: Transformer? = null
 
     private val picker = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) load(uri)
+        if (uri != null) {
+            load(uri)
+            showEditor()
+        }
     }
     private val musicPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -140,6 +155,7 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(4), dp(12), dp(4))
         }
+        top.addView(button("←", 0xFF15122B.toInt()) { showHome() }, LinearLayout.LayoutParams(dp(56), -2))
         top.addView(TextView(this).apply {
             text = "ReelKaari"
             textSize = 20f
@@ -164,7 +180,7 @@ class MainActivity : ComponentActivity() {
 
         // ट्रिम
         info = TextView(this).apply {
-            text = "Tap + Video to start"
+            text = ""
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
         }
@@ -196,7 +212,7 @@ class MainActivity : ComponentActivity() {
         // नीचे के टूल
         val tools = LinearLayout(this)
         val items = listOf<Pair<String, () -> Unit>>(
-            "➕\nVideo" to { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+            "➕\nVideo" to { pickVideo() },
             "🎵\nAudio" to { show(audioPanel) },
             "🔤\nText" to { show(textPanel) },
             "🎨\nFilter" to { show(filterPanel) },
@@ -206,7 +222,14 @@ class MainActivity : ComponentActivity() {
             tools.addView(button(label, PANEL, action), LinearLayout.LayoutParams(0, dp(64), 1f))
         }
         root.addView(tools)
-        setContentView(root)
+        editor = root
+        buildHome()
+        val screens = FrameLayout(this)
+        screens.addView(editor)
+        screens.addView(home)
+        setContentView(screens)
+        onBackPressedDispatcher.addCallback(this, backToHome)
+        showHome()
 
         val listener = object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
@@ -239,6 +262,128 @@ class MainActivity : ComponentActivity() {
             }
         })
         captionPreview.post(ticker)
+    }
+
+    private fun pickVideo() =
+        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+
+    private fun rounded(vararg colors: Int) = GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
+        cornerRadius = dp(20).toFloat()
+    }
+
+    private fun label(value: String, size: Float, color: Int = Color.WHITE) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        gravity = Gravity.CENTER
+    }
+
+    // ऐप खुलते ही दिखने वाली स्क्रीन
+    private fun buildHome() {
+        home = ScrollView(this).apply {
+            setBackgroundColor(0xFF15122B.toInt())
+            fitsSystemWindows = true
+            isFillViewport = true
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(24), dp(20), dp(24))
+        }
+        val brand = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        brand.addView(ImageView(this).apply { setImageResource(R.drawable.ic_mark) }, LinearLayout.LayoutParams(dp(72), dp(72)))
+        brand.addView(label("ReelKaari", 30f))
+        box.addView(brand)
+        box.addView(label("Cut. Style. Share.", 14f, ACCENT))
+
+        val create = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = rounded(ACCENT, 0xFF7BF0C9.toInt())
+            isClickable = true
+            setOnClickListener { pickVideo() }
+        }
+        create.addView(label("＋", 48f, 0xFF15122B.toInt()))
+        create.addView(label("New Video", 22f, 0xFF15122B.toInt()))
+        box.addView(create, LinearLayout.LayoutParams(-1, dp(200)).apply { topMargin = dp(32) })
+
+        box.addView(label("Trim  •  Music  •  Text  •  Filters  •  Captions", 13f, Color.LTGRAY).apply {
+            setPadding(0, dp(16), 0, dp(32))
+        })
+        box.addView(label("My Videos", 18f).apply { gravity = Gravity.START })
+        val scroll = HorizontalScrollView(this)
+        recentRow = LinearLayout(this).apply { setPadding(0, dp(12), 0, 0) }
+        scroll.addView(recentRow)
+        box.addView(scroll)
+        home.addView(box)
+    }
+
+    private fun showHome() {
+        player.pause()
+        editor.visibility = View.GONE
+        home.visibility = View.VISIBLE
+        backToHome.isEnabled = false
+        loadRecent()
+    }
+
+    private fun showEditor() {
+        home.visibility = View.GONE
+        editor.visibility = View.VISIBLE
+        backToHome.isEnabled = true
+    }
+
+    // इस ऐप से सेव किए हुए वीडियो
+    private fun loadRecent() {
+        thread {
+            val videos = mutableListOf<Pair<Uri, Bitmap?>>()
+            try {
+                contentResolver.query(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Video.Media._ID),
+                    "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?",
+                    arrayOf("Movies/ReelKaari%"),
+                    "${MediaStore.Video.Media.DATE_ADDED} DESC"
+                )?.use { cursor ->
+                    while (videos.size < 10 && cursor.moveToNext()) {
+                        val uri = ContentUris.withAppendedId(
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cursor.getLong(0))
+                        val image = try {
+                            contentResolver.loadThumbnail(uri, Size(240, 320), null)
+                        } catch (e: Exception) {
+                            null
+                        }
+                        videos.add(uri to image)
+                    }
+                }
+            } catch (e: Exception) {
+                // सूची न मिले तो होम स्क्रीन खाली सूची के साथ दिखे
+            }
+            runOnUiThread { showRecent(videos) }
+        }
+    }
+
+    private fun showRecent(videos: List<Pair<Uri, Bitmap?>>) {
+        recentRow.removeAllViews()
+        if (videos.isEmpty()) {
+            recentRow.addView(label("Your saved videos will appear here", 14f, Color.GRAY))
+        }
+        for ((uri, image) in videos) {
+            val view = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = rounded(0xFF2F2A55.toInt(), 0xFF2F2A55.toInt())
+                clipToOutline = true
+                setImageBitmap(image)
+                setOnClickListener {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW)
+                            .setDataAndType(uri, "video/mp4")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    } catch (e: Exception) {
+                        toast("No video player found")
+                    }
+                }
+            }
+            recentRow.addView(view, LinearLayout.LayoutParams(dp(110), dp(150)).apply { marginEnd = dp(10) })
+        }
     }
 
     private fun buildPanels() {
