@@ -1,8 +1,15 @@
 package com.quickcut.app
 
 import android.content.ContentValues
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.widget.EditText
 import android.provider.MediaStore
 import android.widget.Button
 import android.widget.LinearLayout
@@ -14,6 +21,12 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.TextOverlay
+import androidx.media3.effect.TextureOverlay
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import com.google.common.collect.ImmutableList
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.ExportException
@@ -28,6 +41,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var startBar: SeekBar
     private lateinit var endBar: SeekBar
     private lateinit var info: TextView
+    private lateinit var textInput: EditText
     private lateinit var saveButton: Button
     private var videoUri: Uri? = null
     private var transformer: Transformer? = null
@@ -56,6 +70,10 @@ class MainActivity : ComponentActivity() {
         info = TextView(this).apply { text = "पहले वीडियो चुनें"; textSize = 16f }
         startBar = SeekBar(this)
         endBar = SeekBar(this)
+        textInput = EditText(this).apply {
+            hint = "वीडियो पर लिखने के लिए टेक्स्ट (ज़रूरी नहीं)"
+            maxLines = 2
+        }
         saveButton = Button(this).apply {
             text = "ट्रिम करके सेव करें"
             isEnabled = false
@@ -69,6 +87,7 @@ class MainActivity : ComponentActivity() {
         root.addView(startBar)
         root.addView(TextView(this).apply { text = "अंत" })
         root.addView(endBar)
+        root.addView(textInput)
         root.addView(saveButton)
         setContentView(root)
 
@@ -141,7 +160,42 @@ class MainActivity : ComponentActivity() {
             })
             .build()
         info.text = "सेव हो रहा है..."
-        transformer?.start(item, temp.absolutePath)
+        val edited = EditedMediaItem.Builder(item)
+        val text = textInput.text.toString().trim()
+        if (text.isNotEmpty()) {
+            edited.setEffects(Effects(emptyList(), listOf(textEffect(text))))
+        }
+        transformer?.start(edited.build(), temp.absolutePath)
+    }
+
+    private fun textEffect(text: String): OverlayEffect {
+        val wrapped = wrap(text)
+        val size = player.videoSize
+        val textSize = (minOf(size.width, size.height) / 16).coerceAtLeast(24)
+        val styled = SpannableString(wrapped)
+        listOf(
+            AbsoluteSizeSpan(textSize),
+            ForegroundColorSpan(Color.WHITE),
+            BackgroundColorSpan(Color.argb(160, 0, 0, 0))
+        ).forEach { styled.setSpan(it, 0, styled.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+        val overlay: TextureOverlay = TextOverlay.createStaticTextOverlay(styled)
+        return OverlayEffect(ImmutableList.of(overlay))
+    }
+
+    // लंबा टेक्स्ट स्क्रीन से बाहर न जाए, इसलिए लाइनें तोड़ें
+    private fun wrap(text: String): String {
+        val lines = mutableListOf<String>()
+        var line = ""
+        for (word in text.split(Regex("\\s+")).flatMap { it.chunked(22) }) {
+            if (line.isNotEmpty() && line.length + word.length + 1 > 22) {
+                lines.add(line)
+                line = word
+            } else {
+                line = if (line.isEmpty()) word else "$line $word"
+            }
+        }
+        lines.add(line)
+        return lines.joinToString("\n")
     }
 
     private fun saveToGallery(temp: File) {
